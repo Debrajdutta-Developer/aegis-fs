@@ -73,6 +73,10 @@ int main(void) {
     int integrity = aegis_verify_integrity(&ctx);
     assert(integrity == 0);
 
+    /* Reject metadata names that could escape the storage root. */
+    assert(aegis_write_file(&ctx, "../outside", (const uint8_t *)test_str, strlen(test_str) + 1) != 0);
+    assert(aegis_read_file(&ctx, "../outside", file_read_buf, &file_read_sz) != 0);
+
     /* Assert 15: Destroy context succeeds */
     int destroy_res = aegis_destroy_context(&ctx);
     assert(destroy_res == 0);
