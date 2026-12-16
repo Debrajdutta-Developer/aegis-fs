@@ -7,6 +7,15 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <ctype.h>
+
+static int valid_metadata_name(const char *name) {
+    if (!name || !*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+        if (!(isalnum(*p) || *p == '_' || *p == '-' || *p == '.')) return 0;
+    }
+    return 1;
+}
 
 static void hash_to_hex(const uint8_t *hash, char *hex_out) {
     for (int i = 0; i < AEGIS_HASH_SIZE; i++) {
@@ -91,7 +100,7 @@ size_t aegis_rabin_chunk(const uint8_t *data, size_t size, size_t *out_chunk_siz
 
 size_t aegis_compress(const uint8_t *src, size_t src_size, uint8_t *dst, size_t dst_size) {
     /* Simple Run-Length Encoding dictionary compression stub */
-    if (!src || !dst || src_size == 0 || dst_size < src_size * 2) return 0;
+    if (!src || !dst || src_size == 0 || src_size > dst_size / 2) return 0;
     size_t dst_idx = 0;
     for (size_t i = 0; i < src_size; ) {
         uint8_t b = src[i];
@@ -200,11 +209,17 @@ int aegis_read_block(AegisContext *ctx, const uint8_t *hash, uint8_t *out_data, 
 }
 
 int aegis_write_file(AegisContext *ctx, const char *filename, const uint8_t *data, size_t size) {
-    if (!ctx || !ctx->initialized || !filename || !data) return -1;
+    if (!ctx || !ctx->initialized || !valid_metadata_name(filename) || !data || size == 0) return -1;
 
     size_t chunk_sizes[1024];
     size_t num_chunks = aegis_rabin_chunk(data, size, chunk_sizes, 1024);
     if (num_chunks == 0) return -1;
+    size_t planned_size = 0;
+    for (size_t i = 0; i < num_chunks; ++i) {
+        if (chunk_sizes[i] > size - planned_size) return -1;
+        planned_size += chunk_sizes[i];
+    }
+    if (planned_size != size) return -1;
 
     char meta_path[AEGIS_MAX_PATH];
     int written = snprintf(meta_path, sizeof(meta_path), "%s/%s.meta", ctx->root_path, filename);
@@ -229,15 +244,18 @@ int aegis_write_file(AegisContext *ctx, const char *filename, const uint8_t *dat
         ref.length = (uint32_t)csize;
         memcpy(ref.hash, hash, AEGIS_HASH_SIZE);
 
-        fwrite(&ref, sizeof(AegisBlockRef), 1, mf);
+        if (fwrite(&ref, sizeof(AegisBlockRef), 1, mf) != 1) {
+            fclose(mf);
+            return -1;
+        }
         offset += csize;
     }
-    fclose(mf);
+    if (fclose(mf) != 0 || offset != size) return -1;
     return 0;
 }
 
 int aegis_read_file(AegisContext *ctx, const char *filename, uint8_t *out_data, size_t *inout_size) {
-    if (!ctx || !ctx->initialized || !filename || !out_data || !inout_size) return -1;
+    if (!ctx || !ctx->initialized || !valid_metadata_name(filename) || !out_data || !inout_size) return -1;
 
     char meta_path[AEGIS_MAX_PATH];
     int written = snprintf(meta_path, sizeof(meta_path), "%s/%s.meta", ctx->root_path, filename);
