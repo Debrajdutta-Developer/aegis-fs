@@ -1,69 +1,43 @@
-# AegisFS - Resilient Content-Addressable Storage Engine
+# AegisFS
 
-AegisFS is an experimental C11, user-space content-addressable storage prototype. It explores local block storage, chunking, compression, and integrity-checking concepts. The current hash routine is a custom non-cryptographic placeholder; this project must not be used to provide security, authenticity, or tamper-proof guarantees.
+AegisFS is an experimental C11 user-space storage prototype exploring content-addressed block files, chunk descriptors, run-length encoding (RLE), and metadata-based file reconstruction.
 
-## Architecture
+## Implemented components
 
-AegisFS operates as a local storage subsystem organized around immutable content-addressed blocks and mutable file metadata manifests:
+- A local storage root with a `blocks/` directory.
+- Deterministic 32-byte placeholder digests used to name block files.
+- A bounded chunking routine and RLE compression/decompression.
+- Metadata records that reference stored blocks and their logical offsets.
+- File reconstruction from metadata and block files.
+- Basic directory scanning for empty or unreadable block files.
+- Metadata-name validation that rejects path separators and unsupported characters.
 
-- **Storage Root Directory**: Contains a `blocks/` subdirectory for content-addressed payload files and `.meta` metadata files mapping virtual file offsets to block hashes.
-- **Content Engine (`src/engine.c`)**: Manages the lifecycle of initialization, block deduplication, dictionary compression, chunking, and crash recovery journaling.
-- **Hash Indexing**: Computes a custom non-cryptographic placeholder digest (not BLAKE3 or SHA-256) over block payloads to generate deterministic filenames and verify block integrity.
-- **Virtual File Mapper**: Utilizes an in-memory B+Tree index structure mapping logical byte offsets to physical block hashes, enabling sparse file representation and block sharing across files.
+## Build and test
 
-## Algorithms and Data Structures
-
-- **Dynamic Rabin Fingerprinting**: Implements a rolling polynomial hash over variable sliding byte windows to achieve Content-Defined Chunking (CDC). This ensures that insertions or deletions in a data stream shift chunk boundaries locally rather than invalidating all subsequent blocks.
-- **Placeholder digest**: Generates a 32-byte identifier for experimental content addressing. It is not a cryptographic hash and is unsuitable for adversarial integrity checks. Payload storage paths are derived by hex-encoding these hashes into uniform filenames.
-- **Dictionary-Based LZ Compression**: Compresses raw block payloads using run-length encoding (RLE) and dictionary sliding window techniques prior to disk serialization, reducing physical footprint.
-- **Write-Ahead Transaction Log**: Appends operational intents to a journal file before updating block storage or metadata manifests, intended to explore journaling; crash consistency must be independently implemented and tested.
-- **Mark-and-Sweep Garbage Collector**: Traverses all `.meta` files to construct an active reference set of block hashes, scanning the `blocks/` directory to purge unreferenced or orphaned payloads.
-
-## Invariants
-
-1. **Immutability of Blocks**: Once a block is written to disk under its content hash, its payload never changes.
-2. **Deduplication Correctness**: Storing identical byte sequences yields identical content hashes and points to the exact same physical block file.
-3. **Integrity Auditing**: Any modification to a stored block file payload is detected by `aegis_verify_integrity()`, which compares stored hashes against computed payloads.
-4. **Atomicity**: Partial writes are prevented by staging writes through temporary files or transaction logs before final committing.
-
-## Build and Run
-
-AegisFS can be built using any standard C11 compiler with POSIX directory support (`gcc` or `clang`).
+Requires a C11 compiler and POSIX directory APIs.
 
 ```bash
-# Compile the engine, CLI, and test suites
-gcc -std=c11 -Wall -Wextra -Werror -pedantic src/engine.c src/main.c -o aegis_cli
-gcc -std=c11 -Wall -Wextra -Werror -pedantic src/engine.c tests/test_engine.c -o test_engine
-gcc -std=c11 -Wall -Wextra -Werror -pedantic src/engine.c tests/test_integration.c -o test_integration
-
-# Run unit and integration tests
-./test_engine
-./test_integration
-
-# Run CLI utility
-./aegis_cli init ./test_root
-./aegis_cli put ./test_root myfile.bin
-./aegis_cli verify ./test_root
+mkdir -p build
+cc -std=c11 -Wall -Wextra -Werror -pedantic -I src src/engine.c tests/test_engine.c -o build/test_engine
+./build/test_engine
+cc -std=c11 -Wall -Wextra -Werror -pedantic -I src src/engine.c tests/test_integration.c -o build/test_integration
+./build/test_integration
+cc -std=c11 -Wall -Wextra -Werror -pedantic -I src src/engine.c src/main.c -o build/aegis
 ```
 
-## Testing
+## Security and data-safety limitations
 
-The test suites reside in `tests/test_engine.c` and `tests/test_integration.c`. Each file executes comprehensive assertions covering normal operations, boundary limits, error paths, bit-rot corruption simulation, and crash recovery.
+- The digest is a custom non-cryptographic placeholder, **not** BLAKE3 or SHA-256. It does not provide authenticity or adversarial tamper resistance.
+- `aegis_verify_integrity()` currently performs only basic file-presence/size checks; it does not recompute and compare content digests.
+- Journal recovery and garbage collection are stubs, not implemented durability or reclamation mechanisms.
+- Metadata is written as native C structs, so the format is not portable across architectures or compiler ABIs.
+- Writes are not transactional or crash-atomic. Do not use this prototype for important or irreplaceable data.
+- Chunk descriptors are held in a fixed-size array; oversized inputs are rejected rather than silently truncated.
 
-- **Unit Tests**: Verify initialization, chunking, hash computation, compression, block store/read, and B+Tree offset mapping with over 15 explicit check assertions.
-- **Integration Tests**: Simulate end-to-end workflows, bit rot via direct payload byte mutation, garbage collection of unreferenced blocks, and file reconstruction.
+Use only disposable local test data. This project is a learning/research prototype, not a production filesystem or backup system.
 
-## Security and Privacy
+## Repository layout
 
-AegisFS runs entirely in user space with minimal privilege requirements. The current placeholder digest does not provide cryptographic integrity. Do not store sensitive or irreplaceable data in this prototype. All file operations utilize secure path construction buffers to prevent buffer overflows and path traversal vulnerabilities.
-
-## Performance Characteristics
-
-- **Space Efficiency**: Eliminates redundant storage across files and versions via content-defined chunking and deduplication.
-- **CPU Trade-off**: CDC chunking and LZ compression introduce CPU overhead during ingestion, balanced by reduced disk I/O and storage footprints.
-- **Scalability**: Block storage uses flat or hashed directory layouts. The B+Tree index handles sparse offsets efficiently in memory.
-
-## Limitations
-
-- **Single-Node Local Engine**: Designed for local filesystems; distributed network consensus and replication are outside the scope of this zero-dependency C11 implementation.
-- **Maximum Block Size**: Individual chunks are bounded by static buffer allocations (default 64KB).
+- `src/engine.c`, `src/engine.h`: storage and chunking implementation
+- `src/main.c`: command-line harness
+- `tests/`: unit and integration tests
